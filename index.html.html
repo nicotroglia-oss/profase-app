@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Control de Asistencia PROFASE</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f4f6fb;color:#1a1a2e;min-height:100vh}
+.wrap{max-width:640px;margin:0 auto;padding:16px 12px 48px}
+input,select{width:100%;padding:9px 12px;border:1.5px solid #dde2f0;border-radius:8px;font-size:14px;background:#fff;color:#1a1a2e;outline:none}
+input:focus,select:focus{border-color:#7F77DD}
+button{cursor:pointer;border:none;border-radius:8px;font-size:13px;font-weight:600;padding:10px 18px;transition:opacity .15s}
+button:disabled{opacity:.4;cursor:not-allowed}
+.card{background:#fff;border:1px solid #e8eaf4;border-radius:12px;padding:18px;margin-bottom:14px}
+.badge{display:inline-block;padding:2px 8px;border-radius:5px;font-size:11px;font-weight:600}
+.tabs{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
+.tab{padding:8px 16px;border-radius:8px;font-size:13px;font-weight:600;background:#eef0fa;color:#666;border:none;cursor:pointer}
+.tab.on{background:#7F77DD;color:#fff}
+.row{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#fff;border:1px solid #e8eaf4;border-radius:10px;margin-bottom:6px}
+.g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.st{background:#f4f6fb;border-radius:8px;padding:10px 12px}
+.st .l{font-size:11px;color:#888;margin-bottom:3px}
+.st .v{font-size:16px;font-weight:700}
+.st .s{font-size:11px;color:#aaa;margin-top:2px}
+.live{background:#e1f5ee;border:1px solid #1D9E75;border-radius:12px;padding:14px;text-align:center;margin-bottom:14px}
+.timer{font-size:34px;font-weight:700;font-family:monospace;color:#085041}
+.av{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;flex-shrink:0}
+.exp{background:#f8f8fe;border:1px solid #e8eaf4;border-top:none;border-radius:0 0 10px 10px;padding:12px 14px;margin-bottom:6px}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid #dde2f0;border-top-color:#7F77DD;border-radius:50%;animation:sp .7s linear infinite;vertical-align:middle;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.overlay{position:fixed;inset:0;background:rgba(244,246,251,.85);display:flex;align-items:center;justify-content:center;font-size:15px;color:#555;z-index:999}
+@media(max-width:480px){.g3{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div class="wrap" id="root"></div>
+<div class="overlay" id="ov"><span class="spin"></span> Cargando...</div>
+
+<script>
+const API = "https://script.google.com/macros/s/AKfycbwP4VnhYMC7qrGflRs-OKgsxjZ6MBrbgBxlxqth4u9uLdAtLxy4x3h5hMIAhJOXJhE2Kg/exec";
+const ADMIN_PASS = "profase2024";
+const INST = ["Hospital Central (Ciudad de Mendoza)","Hospital Dr. Luis Carlos Lagomaggiore (Ciudad de Mendoza)","Hospital Pediátrico Dr. Humberto Notti (Guaymallén)","Hospital Diego Paroissien (Maipú)","Hospital Dr. Héctor Elías Gailhac (Las Heras)","Hospital Ministro Ramón Carrillo (Las Heras)","Hospital José Néstor Lencinas (Godoy Cruz)","Hospital Dr. Carlos Pereyra (Ciudad de Mendoza)","Hospital El Sauce (Guaymallén)","Hospital Alfredo Ítalo Perrupato (San Martín)","Hospital Carlos Arenas Raffo (Rivadavia)","Hospital Dr. Arturo Illia (La Paz)","Hospital Saporiti (Junín)","Hospital Antonio J. Scaravelli (Tunuyán)","Hospital Gral. Las Heras (Tupungato)","Hospital General San Martín (Tupungato)","Hospital Tagarelli (San Carlos)","Hospital Teodoro J. Schestakow (San Rafael)","Hospital Eva Perón (San Rafael)","Hospital Enfermeros Argentinos (General Alvear)","Hospital Regional Malargüe (Malargüe)","Hospital Dr. Domingo Sícoli (Lavalle)","Dirección de Epidemiología, Calidad y Control de Gestión","Otros"];
+const PAL = ["#7F77DD","#1D9E75","#D85A30","#D4537E","#BA7517","#639922","#378ADD"];
+
+const S = {
+  view:"login", lmode:"agente",
+  user:null, agentes:[], marc:[],
+  tab:"marcar", atab:"informe", tipo:"presencial",
+  fmes:"", fag:"", finst:"", exp:null
+};
+
+// ── API ──────────────────────────────────────────────────
+async function api(action, body={}) {
+  try {
+    const res = await fetch(API, {
+      method:"POST", mode:"cors",
+      headers:{"Content-Type":"text/plain"},
+      body: JSON.stringify({action,...body})
+    });
+    const txt = await res.text();
+    return JSON.parse(txt);
+  } catch(e) {
+    // Fallback GET para evitar problemas CORS
+    try {
+      const params = new URLSearchParams({action, ...body});
+      const res2 = await fetch(`${API}?${params}`);
+      return await res2.json();
+    } catch(e2) { return {ok:false, error:e2.toString()}; }
+  }
+}
+
+function overlay(show, txt="Cargando...") {
+  const el = document.getElementById("ov");
+  if (!el) return;
+  el.style.display = show ? "flex" : "none";
+  el.innerHTML = show ? `<span class="spin"></span> ${txt}` : "";
+}
+
+// ── UTILS ────────────────────────────────────────────────
+const pad = n => String(n).padStart(2,"0");
+const ft = ts => { const d=new Date(+ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const fd = ts => { const d=new Date(+ts); return `${pad(d.getDate())}/${pad(d.getMonth()+1)}/${d.getFullYear()}`; };
+const fDur = ms => { if(!ms||ms<0)return"0h 0m"; const m=Math.floor(ms/60000); return`${Math.floor(m/60)}h ${m%60}m`; };
+const fLive = ms => { if(!ms||ms<0)return"00:00:00"; const s=Math.floor(ms/1000); return`${pad(Math.floor(s/3600))}:${pad(Math.floor((s%3600)/60))}:${pad(s%60)}`; };
+const mk = ts => { const d=new Date(+ts); return`${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
+const nowMK = () => mk(Date.now());
+const ML = k => { const [y,m]=k.split("-"); return`${["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"][+m-1]} ${y}`; };
+const si = s => s?s.split("(")[0].trim():"";
+const ini = n => (n||"").split(" ").slice(0,2).map(w=>w[0]||"").join("").toUpperCase();
+const col = id => { let h=0; for(let c of(id||""))h=(h*31+c.charCodeAt(0))%PAL.length; return PAL[h]; };
+
+let _mt=null;
+function msg(txt, type="ok") {
+  const el=document.getElementById("msgBox"); if(!el)return;
+  if(_mt)clearTimeout(_mt);
+  el.style.cssText=`padding:10px 14px;border-radius:8px;font-size:13px;margin-bottom:12px;background:${type==="ok"?"#eaf3de":"#fcebeb"};color:${type==="ok"?"#3b6d11":"#a32d2d"}`;
+  el.textContent=txt;
+  _mt=setTimeout(()=>{if(el)el.style.cssText="display:none";},4000);
+}
+
+// ── DATOS ────────────────────────────────────────────────
+const uMarc = () => S.marc.filter(m=>m.agenteId===S.user?.id);
+const oe = () => uMarc().find(m=>!m.salida);
+const acumMes = () => {
+  const k=nowMK(), o=oe();
+  return uMarc().filter(m=>m.duracionMs&&mk(m.entrada)===k).reduce((a,m)=>a+(+m.duracionMs),0)
+    +(o&&mk(o.entrada)===k?Date.now()-(+o.entrada):0);
+};
+const acumTot = () => {
+  const o=oe();
+  return uMarc().filter(m=>m.duracionMs).reduce((a,m)=>a+(+m.duracionMs),0)+(o?Date.now()-(+o.entrada):0);
+};
+function aMarc() {
+  let l=[...S.marc];
+  if(S.fmes) l=l.filter(m=>mk(m.entrada)===S.fmes);
+  if(S.fag)  l=l.filter(m=>m.agenteId===S.fag);
+  if(S.finst)l=l.filter(m=>m.institucion===S.finst);
+  return l.sort((a,b)=>(+b.entrada)-(+a.entrada));
+}
+function acumAg(mlist) {
+  const acc={};
+  for(const m of mlist) {
+    if(!m.duracionMs)continue;
+    if(!acc[m.agenteId])acc[m.agenteId]={name:m.name,id:m.agenteId,ms:0,cnt:0,meses:{}};
+    acc[m.agenteId].ms+=(+m.duracionMs); acc[m.agenteId].cnt++;
+    const k=mk(m.entrada);
+    if(!acc[m.agenteId].meses[k])acc[m.agenteId].meses[k]={ms:0,cnt:0};
+    acc[m.agenteId].meses[k].ms+=(+m.duracionMs); acc[m.agenteId].meses[k].cnt++;
+  }
+  return Object.values(acc).sort((a,b)=>b.ms-a.ms);
+}
+
+// ── ACCIONES ─────────────────────────────────────────────
+async function entrada() {
+  if(oe()){msg("Ya tenés una entrada abierta","err");return;}
+  const b=document.getElementById("bEnt"); if(b){b.disabled=true;b.textContent="Registrando...";}
+  const n={id:Date.now(),agenteId:S.user.id,name:S.user.name,institucion:S.user.institucion,tipo:S.tipo,entrada:Date.now(),salida:null,duracionMs:null};
+  const r=await api("addMarcacion",n);
+  if(r.ok){S.marc.push({...n,id:r.id||n.id});msg("✅ Entrada registrada");}
+  else msg("Error al registrar","err");
+  render();
+}
+
+async function salida() {
+  const o=oe(); if(!o){msg("No tenés entrada abierta","err");return;}
+  const b=document.getElementById("bSal"); if(b){b.disabled=true;b.textContent="Registrando...";}
+  const ts=Date.now(), dur=ts-(+o.entrada);
+  const r=await api("cerrarMarcacion",{id:o.id,salida:ts,duracionMs:dur});
+  if(r.ok){S.marc=S.marc.map(m=>m.id===o.id?{...m,salida:ts,duracionMs:dur}:m);msg("🚪 Salida registrada");}
+  else msg("Error al registrar","err");
+  render();
+}
+
+async function addAgente() {
+  const n=(document.getElementById("aNom")?.value||"").trim();
+  const p=(document.getElementById("aPass")?.value||"").trim();
+  if(!n){msg("Ingresá el nombre","err");return;}
+  if(!p||p.length<3){msg("Contraseña mínimo 3 caracteres","err");return;}
+  if(S.agentes.find(a=>a.name.toLowerCase()===n.toLowerCase())){msg("Ya existe ese agente","err");return;}
+  const b=document.getElementById("bAdd"); if(b){b.disabled=true;b.textContent="Guardando...";}
+  const r=await api("addAgente",{name:n,pass:p});
+  if(r.ok){
+    S.agentes.push({id:r.id,name:n,pass:p,institucion:""});
+    msg(`✅ Agente "${n}" guardado en Google Sheets`);
+  } else msg("Error al guardar: "+r.error,"err");
+  render();
+}
+
+async function delAgente(id) {
+  if(!confirm("¿Eliminar este agente?"))return;
+  const r=await api("deleteAgente",{id});
+  if(r.ok){S.agentes=S.agentes.filter(a=>a.id!==id);msg("Agente eliminado");render();}
+  else msg("Error al eliminar","err");
+}
+
+function expCSV() {
+  const ml=aMarc();
+  const rows=[["Nombre","Institución","Tipo","Fecha Entrada","Hora Entrada","Hora Salida","Duración","Minutos"]];
+  for(const m of ml) rows.push([m.name,m.institucion||"",m.tipo,fd(m.entrada),ft(m.entrada),m.salida?ft(m.salida):"-",m.duracionMs?fDur(m.duracionMs):"-",m.duracionMs?Math.floor((+m.duracionMs)/60000):"-"]);
+  rows.push([],["--- ACUMULADO ---"],["Nombre","Mes","Horas","Min","Marcaciones"]);
+  for(const ag of acumAg(ml)){
+    for(const [k,d] of Object.entries(ag.meses).sort((a,b)=>b[0].localeCompare(a[0]))) rows.push([ag.name,ML(k),fDur(d.ms),Math.floor(d.ms/60000),d.cnt]);
+    rows.push([ag.name,"TOTAL",fDur(ag.ms),Math.floor(ag.ms/60000),ag.cnt],[]);
+  }
+  const csv=rows.map(r=>r.map(v=>`"${v}"`).join(",")).join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));
+  a.download=`profase_${S.fmes?ML(S.fmes):"completo"}.csv`; a.click();
+}
+
+// ── RENDER ───────────────────────────────────────────────
+function render() {
+  overlay(false);
+  document.getElementById("root").innerHTML = S.view==="login" ? bLogin() : bMain();
+}
+const mBox = () => `<div id="msgBox" style="display:none"></div>`;
+
+// ── LOGIN ─────────────────────────────────────────────────
+function bLogin() {
+  const ags=[...S.agentes].sort((a,b)=>a.name.localeCompare(b.name,"es"));
+  return `
+  <div style="max-width:400px;margin:2rem auto;padding:0 4px">
+    <div style="text-align:center;margin-bottom:20px">
+      <div style="font-size:44px;margin-bottom:8px">🏥</div>
+      <h2 style="font-size:20px;font-weight:700">Control de Asistencia PROFASE</h2>
+      <p style="font-size:13px;color:#888;margin-top:4px">Salud Mendoza</p>
+    </div>
+    ${mBox()}
+    <div style="display:flex;gap:6px;margin-bottom:14px">
+      <button class="tab ${S.lmode==='agente'?'on':''}" onclick="S.lmode='agente';render()" style="flex:1">Soy agente</button>
+      <button class="tab ${S.lmode==='admin'?'on':''}" onclick="S.lmode='admin';render()" style="flex:1">Soy admin</button>
+    </div>
+    <div class="card">
+      ${S.lmode==='agente'?`
+        <label style="font-size:13px;color:#666;display:block;margin-bottom:5px">Tu nombre</label>
+        <select id="selAg" onchange="document.getElementById('xtra').style.display=this.value?'block':'none'" style="margin-bottom:12px">
+          <option value="">-- Elegí tu nombre --</option>
+          ${ags.map(a=>`<option value="${a.id}">${a.name}</option>`).join("")}
+        </select>
+        <div id="xtra" style="display:none">
+          <label style="font-size:13px;color:#666;display:block;margin-bottom:5px">Tu contraseña</label>
+          <input type="password" id="aPas" placeholder="Contraseña" style="margin-bottom:12px" onkeydown="if(event.key==='Enter')login()"/>
+          <label style="font-size:13px;color:#666;display:block;margin-bottom:5px">Institución donde vas a marcar</label>
+          <select id="selInst" style="margin-bottom:16px">${INST.map(i=>`<option value="${i}">${i}</option>`).join("")}</select>
+        </div>
+        <button onclick="login()" style="width:100%;padding:12px;background:#7F77DD;color:#fff;font-size:14px">Ingresar</button>
+        <p style="font-size:11px;color:#aaa;text-align:center;margin-top:10px">Tu contraseña te la asigna el administrador.</p>
+      `:`
+        <label style="font-size:13px;color:#666;display:block;margin-bottom:5px">Contraseña de administrador</label>
+        <input type="password" id="adPas" placeholder="Contraseña" style="margin-bottom:16px" onkeydown="if(event.key==='Enter')login()"/>
+        <button onclick="login()" style="width:100%;padding:12px;background:#7F77DD;color:#fff;font-size:14px">Ingresar</button>
+      `}
+    </div>
+  </div>`;
+}
+
+async function login() {
+  if(S.lmode==="admin"){
+    const p=document.getElementById("adPas")?.value||"";
+    if(p!==ADMIN_PASS){msg("Contraseña incorrecta","err");return;}
+    overlay(true,"Cargando datos...");
+    const r=await api("getMarcaciones",{});
+    S.marc=r.ok&&Array.isArray(r.data)?r.data:[];
+    S.user={id:"admin",name:"Administrador",isAdmin:true,institucion:""};
+    S.view="app"; S.tab="admin"; render(); return;
+  }
+  const agId=document.getElementById("selAg")?.value||"";
+  if(!agId){msg("Seleccioná tu nombre","err");return;}
+  const pass=document.getElementById("aPas")?.value||"";
+  const ag=S.agentes.find(a=>a.id===agId);
+  if(!ag||ag.pass!==pass){msg("Contraseña incorrecta","err");return;}
+  const inst=document.getElementById("selInst")?.value||INST[0];
+  overlay(true,"Cargando marcaciones...");
+  const r=await api("getMarcaciones",{agenteId:ag.id});
+  S.marc=r.ok&&Array.isArray(r.data)?r.data:[];
+  S.user={...ag,institucion:inst,isAdmin:false};
+  S.view="app"; S.tab="marcar"; render();
+}
+
+function logout(){
+  S.user=null;S.view="login";S.tab="marcar";S.marc=[];
+  S.fmes="";S.fag="";S.finst="";render();
+}
+
+// ── MAIN ─────────────────────────────────────────────────
+function bMain(){
+  const u=S.user;
+  return `
+  <div>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #e8eaf4">
+      <div style="display:flex;align-items:center;gap:10px">
+        <div class="av" style="background:${col(u.id)}">${ini(u.name)}</div>
+        <div>
+          <p style="font-size:14px;font-weight:700">${u.name}</p>
+          <p style="font-size:12px;color:#888">${si(u.institucion)||"Administrador"}</p>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        ${u.isAdmin?`<span class="badge" style="background:#FAEEDA;color:#633806">Admin</span>`:""}
+        <button onclick="logout()" style="font-size:12px;padding:7px 14px;background:#eef0fa;color:#555">Salir</button>
+      </div>
+    </div>
+    ${mBox()}
+    <div class="tabs">
+      <button class="tab ${S.tab==='marcar'?'on':''}" onclick="S.tab='marcar';render()">Marcar asistencia</button>
+      <button class="tab ${S.tab==='hist'?'on':''}" onclick="S.tab='hist';render()">Mi historial</button>
+      ${u.isAdmin?`<button class="tab ${S.tab==='admin'?'on':''}" onclick="S.tab='admin';render()">Panel admin</button>`:""}
+    </div>
+    ${S.tab==='marcar'?bMarcar():""}
+    ${S.tab==='hist'?bHist():""}
+    ${S.tab==='admin'&&u.isAdmin?bAdmin():""}
+  </div>`;
+}
+
+// ── MARCAR ───────────────────────────────────────────────
+function bMarcar(){
+  const o=oe(), myM=uMarc();
+  const months=[...new Set(myM.map(m=>mk(m.entrada)))].sort().reverse();
+  return `
+  ${o?`<div class="live">
+    <p style="font-size:12px;color:#085041;font-weight:600;margin-bottom:4px">Tiempo en actividad</p>
+    <div class="timer" id="lv">${fLive(Date.now()-(+o.entrada))}</div>
+    <p style="font-size:12px;color:#1D9E75;margin-top:4px">Entrada: ${ft(o.entrada)} — ${o.tipo} — ${si(o.institucion)}</p>
+  </div>`:""}
+  <div class="card">
+    <label style="font-size:13px;color:#666;display:block;margin-bottom:8px">Tipo de marcación</label>
+    <div style="display:flex;gap:8px;margin-bottom:14px">
+      <button onclick="S.tipo='presencial';render()" style="flex:1;padding:10px;background:${S.tipo==='presencial'?'#7F77DD':'#eef0fa'};color:${S.tipo==='presencial'?'#fff':'#666'}">🏥 Presencial</button>
+      <button onclick="S.tipo='virtual';render()" style="flex:1;padding:10px;background:${S.tipo==='virtual'?'#1D9E75':'#eef0fa'};color:${S.tipo==='virtual'?'#fff':'#666'}">💻 Virtual</button>
+    </div>
+    <p style="font-size:13px;color:#666;margin-bottom:4px">Institución: <strong>${si(S.user.institucion)}</strong></p>
+    <p style="font-size:12px;color:#aaa;margin-bottom:14px" id="rlj">${fd(Date.now())} ${ft(Date.now())}</p>
+    <div style="display:flex;gap:8px">
+      <button id="bEnt" onclick="entrada()" ${o?"disabled":""} style="flex:1;padding:12px;background:${o?'#eee':'#639922'};color:${o?'#999':'#fff'};font-size:14px">✅ Registrar entrada</button>
+      <button id="bSal" onclick="salida()"  ${!o?"disabled":""} style="flex:1;padding:12px;background:${!o?'#eee':'#D85A30'};color:${!o?'#999':'#fff'};font-size:14px">🚪 Registrar salida</button>
+    </div>
+  </div>
+  <div style="background:#f4f6fb;border-radius:12px;padding:14px">
+    <p style="font-size:13px;font-weight:700;color:#555;margin-bottom:10px">Mis horas acumuladas</p>
+    <div class="g3" style="margin-bottom:12px">
+      <div class="st"><div class="l">${ML(nowMK())}</div><div class="v" id="sm">${fDur(acumMes())}</div><div class="s" id="smm">${Math.floor(acumMes()/60000)} min</div></div>
+      <div class="st"><div class="l">Total histórico</div><div class="v" id="st2">${fDur(acumTot())}</div><div class="s" id="stm">${Math.floor(acumTot()/60000)} min</div></div>
+      <div class="st"><div class="l">Marcaciones</div><div class="v">${myM.filter(m=>m.salida).length}</div><div class="s">completadas</div></div>
+    </div>
+    ${months.length?`
+      <p style="font-size:12px;font-weight:700;color:#777;margin-bottom:6px">Desglose por mes</p>
+      ${months.map(k=>{
+        const ms=myM.filter(m=>m.duracionMs&&mk(m.entrada)===k).reduce((a,m)=>a+(+m.duracionMs),0);
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid #eee">
+          <span style="font-size:13px">${ML(k)}</span>
+          <span style="font-size:13px;font-weight:700;color:#7F77DD">${fDur(ms)} <span style="font-size:11px;color:#aaa;font-weight:400">${Math.floor(ms/60000)} min</span></span>
+        </div>`;
+      }).join("")}`:""}
+  </div>`;
+}
+
+// ── HISTORIAL ────────────────────────────────────────────
+function bHist(){
+  const myM=uMarc();
+  const months=[...new Set(myM.map(m=>mk(m.entrada)))].sort().reverse();
+  const fl=myM.filter(m=>!S.fmes||mk(m.entrada)===S.fmes).sort((a,b)=>(+b.entrada)-(+a.entrada));
+  return `
+  <select onchange="S.fmes=this.value;render()" style="margin-bottom:14px">
+    <option value="">Todos los meses</option>
+    ${months.map(k=>`<option value="${k}" ${S.fmes===k?"selected":""}>${ML(k)}</option>`).join("")}
+  </select>
+  ${fl.length===0?`<p style="color:#aaa;text-align:center;margin-top:24px">Sin registros.</p>`:""}
+  ${fl.map(m=>`
+    <div class="row">
+      <div>
+        <p style="font-size:13px;font-weight:600">${fd(m.entrada)} — ${ft(m.entrada)}
+          <span class="badge" style="margin-left:6px;background:${m.tipo==='presencial'?'#EEEDFE':'#E1F5EE'};color:${m.tipo==='presencial'?'#3C3489':'#085041'}">${m.tipo}</span>
+        </p>
+        <p style="font-size:12px;color:#888;margin-top:3px">${si(m.institucion)}</p>
+      </div>
+      <div style="text-align:right">
+        ${m.salida?`<p style="font-size:13px;font-weight:700;color:#639922">${fDur(m.duracionMs)}</p><p style="font-size:11px;color:#aaa">${Math.floor((+m.duracionMs)/60000)} min · ${ft(m.salida)}</p>`
+        :`<span class="badge" style="background:#FAEEDA;color:#633806">Activo</span>`}
+      </div>
+    </div>`).join("")}`;
+}
+
+// ── ADMIN ─────────────────────────────────────────────────
+function bAdmin(){
+  return `
+  <div style="display:flex;gap:6px;margin-bottom:16px">
+    <button class="tab ${S.atab==='informe'?'on':''}" onclick="S.atab='informe';render()">Informe</button>
+    <button class="tab ${S.atab==='agentes'?'on':''}" onclick="S.atab='agentes';render()">Gestión de agentes</button>
+  </div>
+  ${S.atab==='informe'?bInforme():bAgentes()}`;
+}
+
+function bInforme(){
+  const mons=[...new Set(S.marc.map(m=>mk(m.entrada)))].sort().reverse();
+  const ml=aMarc(), acc=acumAg(ml);
+  const tot=ml.filter(m=>m.duracionMs).reduce((a,m)=>a+(+m.duracionMs),0);
+  return `
+  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px">
+    <select onchange="S.fmes=this.value;render()">
+      <option value="">Todos los meses</option>
+      ${mons.map(k=>`<option value="${k}" ${S.fmes===k?"selected":""}>${ML(k)}</option>`).join("")}
+    </select>
+    <select onchange="S.fag=this.value;render()">
+      <option value="">Todos los agentes</option>
+      ${[...S.agentes].sort((a,b)=>a.name.localeCompare(b.name,"es")).map(a=>`<option value="${a.id}" ${S.fag===a.id?"selected":""}>${a.name}</option>`).join("")}
+    </select>
+    <select onchange="S.finst=this.value;render()">
+      <option value="">Todas las instituciones</option>
+      ${INST.map(i=>`<option value="${i}" ${S.finst===i?"selected":""}>${si(i)}</option>`).join("")}
+    </select>
+  </div>
+  <div class="g3" style="margin-bottom:16px">
+    <div class="st"><div class="l">Total marcaciones</div><div class="v">${ml.filter(m=>m.salida).length}</div></div>
+    <div class="st"><div class="l">Agentes activos</div><div class="v">${[...new Set(ml.map(m=>m.agenteId))].length}</div></div>
+    <div class="st"><div class="l">Horas totales</div><div class="v">${fDur(tot)}</div></div>
+  </div>
+  <p style="font-size:13px;font-weight:700;color:#555;margin-bottom:8px">Acumulado por agente</p>
+  ${acc.length===0?`<p style="color:#aaa;text-align:center;margin-bottom:12px">Sin datos.</p>`:""}
+  ${acc.map(ag=>`
+    <div>
+      <div onclick="S.exp=S.exp==='${ag.id}'?null:'${ag.id}';render()"
+        style="display:flex;align-items:center;gap:10px;padding:10px 14px;background:#fff;border:1px solid #e8eaf4;border-radius:${S.exp===ag.id?'10px 10px 0 0':'10px'};cursor:pointer">
+        <div class="av" style="background:${col(ag.id)};width:30px;height:30px;font-size:11px">${ini(ag.name)}</div>
+        <div style="flex:1"><p style="font-size:13px;font-weight:700">${ag.name}</p><p style="font-size:11px;color:#aaa">${ag.cnt} marcaciones</p></div>
+        <div style="text-align:right"><p style="font-size:14px;font-weight:700;color:#7F77DD">${fDur(ag.ms)}</p><p style="font-size:11px;color:#aaa">${Math.floor(ag.ms/60000)} min</p></div>
+        <span style="color:#aaa;margin-left:4px">${S.exp===ag.id?"▲":"▼"}</span>
+      </div>
+      ${S.exp===ag.id?`<div class="exp" style="margin-bottom:6px">
+        <p style="font-size:12px;font-weight:700;color:#777;margin-bottom:6px">Desglose mensual</p>
+        ${Object.entries(ag.meses).sort((a,b)=>b[0].localeCompare(a[0])).map(([k,d])=>`
+          <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #eee">
+            <span style="font-size:12px">${ML(k)}</span>
+            <span style="font-size:12px;font-weight:700;color:#7F77DD">${fDur(d.ms)} <span style="font-weight:400;color:#aaa">${Math.floor(d.ms/60000)} min · ${d.cnt} marc.</span></span>
+          </div>`).join("")}
+        <p style="font-size:12px;font-weight:700;color:#777;margin:10px 0 6px">Últimas 5 marcaciones</p>
+        ${S.marc.filter(m=>m.agenteId===ag.id&&m.duracionMs).sort((a,b)=>(+b.entrada)-(+a.entrada)).slice(0,5).map(m=>`
+          <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #eee">
+            <div><span style="font-size:12px">${fd(m.entrada)} ${ft(m.entrada)}</span>
+            <span class="badge" style="margin-left:5px;background:${m.tipo==='presencial'?'#EEEDFE':'#E1F5EE'};color:${m.tipo==='presencial'?'#3C3489':'#085041'}">${m.tipo}</span></div>
+            <span style="font-size:12px;font-weight:700;color:#639922">${fDur(m.duracionMs)}</span>
+          </div>`).join("")}
+      </div>`:""}
+    </div>`).join("")}
+  <button onclick="expCSV()" style="width:100%;padding:12px;background:#1D9E75;color:#fff;font-size:14px;margin:14px 0 4px">⬇ Exportar CSV ${S.fmes?`— ${ML(S.fmes)}`:"completo"}</button>
+  <p style="font-size:11px;color:#aaa;text-align:center;margin-bottom:14px">Incluye detalle y acumulado por agente/mes</p>
+  <p style="font-size:13px;font-weight:700;color:#555;margin-bottom:8px">Detalle de marcaciones</p>
+  ${ml.slice(0,200).map(m=>`
+    <div class="row">
+      <div>
+        <p style="font-size:13px;font-weight:600">${m.name}
+          <span class="badge" style="margin-left:6px;background:${m.tipo==='presencial'?'#EEEDFE':'#E1F5EE'};color:${m.tipo==='presencial'?'#3C3489':'#085041'}">${m.tipo}</span>
+        </p>
+        <p style="font-size:11px;color:#888;margin-top:2px">${si(m.institucion)} · ${fd(m.entrada)} ${ft(m.entrada)}</p>
+      </div>
+      <div style="text-align:right">
+        ${m.salida?`<p style="font-size:13px;font-weight:700;color:#639922">${fDur(m.duracionMs)}</p><p style="font-size:11px;color:#aaa">${Math.floor((+m.duracionMs)/60000)} min · ${ft(m.salida)}</p>`
+        :`<span class="badge" style="background:#FAEEDA;color:#633806">Activo</span>`}
+      </div>
+    </div>`).join("")}`;
+}
+
+function bAgentes(){
+  const lista=[...S.agentes].sort((a,b)=>a.name.localeCompare(b.name,"es"));
+  return `
+  <div class="card">
+    <p style="font-size:13px;font-weight:700;margin-bottom:12px">Agregar nuevo agente</p>
+    <label style="font-size:13px;color:#666;display:block;margin-bottom:5px">Nombre completo</label>
+    <input type="text" id="aNom" placeholder="Ej: María González" style="margin-bottom:10px" onkeydown="if(event.key==='Enter')document.getElementById('aPass').focus()"/>
+    <label style="font-size:13px;color:#666;display:block;margin-bottom:5px">Contraseña para el agente</label>
+    <input type="text" id="aPass" placeholder="Ej: maria123" style="margin-bottom:14px" onkeydown="if(event.key==='Enter')addAgente()"/>
+    <button id="bAdd" onclick="addAgente()" style="width:100%;padding:11px;background:#639922;color:#fff;font-size:14px">+ Agregar agente</button>
+  </div>
+  <p style="font-size:13px;font-weight:700;color:#555;margin-bottom:8px">Agentes registrados (${lista.length})</p>
+  ${lista.length===0?`<p style="color:#aaa;font-size:14px;text-align:center">No hay agentes cargados aún.</p>`:""}
+  ${lista.map(a=>`
+    <div class="row">
+      <div style="display:flex;align-items:center;gap:10px">
+        <div class="av" style="background:${col(a.id)};width:32px;height:32px;font-size:12px">${ini(a.name)}</div>
+        <div>
+          <p style="font-size:13px;font-weight:600">${a.name}</p>
+          <p style="font-size:11px;color:#aaa">Clave: <code style="background:#f4f6fb;padding:1px 5px;border-radius:4px">${a.pass}</code></p>
+        </div>
+      </div>
+      <button onclick="delAgente('${a.id}')" style="font-size:12px;padding:6px 12px;background:#fcebeb;color:#a32d2d;border:1px solid #f7c1c1">Eliminar</button>
+    </div>`).join("")}`;
+}
+
+// ── TIMER ────────────────────────────────────────────────
+setInterval(()=>{
+  const o=oe(); if(!o)return;
+  const lv=document.getElementById("lv"); if(lv)lv.textContent=fLive(Date.now()-(+o.entrada));
+  const rl=document.getElementById("rlj"); if(rl)rl.textContent=`${fd(Date.now())} ${ft(Date.now())}`;
+  const sm=document.getElementById("sm"); if(sm){sm.textContent=fDur(acumMes());const s2=document.getElementById("smm");if(s2)s2.textContent=Math.floor(acumMes()/60000)+" min";}
+  const st=document.getElementById("st2"); if(st){st.textContent=fDur(acumTot());const s2=document.getElementById("stm");if(s2)s2.textContent=Math.floor(acumTot()/60000)+" min";}
+},1000);
+
+// ── INIT ─────────────────────────────────────────────────
+// Necesitamos guardar contraseñas en Apps Script también
+// Modificamos getAgentes para que devuelva pass
+(async()=>{
+  overlay(true,"Conectando con Google Sheets...");
+  try {
+    const r = await api("getAgentes");
+    if(r.ok && Array.isArray(r.data)) S.agentes = r.data;
+    else S.agentes = [];
+  } catch(e) { S.agentes = []; }
+  render();
+})();
+</script>
+</body>
+</html>
